@@ -1,111 +1,63 @@
-# ORBITSVILLE // Lunar EME Cyberdeck
+# Orbitsville
 
-A Nix Flake-powered Earth-Moon-Earth (EME) telemetry terminal and signal decoding stack built for NixOS-WSL2. Orbitsville pulls live 70cm RF audio from the Dwingeloo 25m radio telescope WebSDR (`websdr.camras.nl`), routes it through a calibrated PulseAudio virtual bus into WSJT-X for Q65 moonbounce decoding, and renders real-time telemetry inside a three-pane `cool-retro-term` / `tmux` matrix.
+Orbitsville is a Nix-powered terminal deck for live radio reception, orbital tracking, and delay-tolerant networking. Each node opens a three-pane tmux dashboard.
 
----
+## Launch
 
-## Architecture & Pipeline
+Enable the Nix `nix-command` and `flakes` experimental features, then run `nix run` from the checkout to open the Cyberdeck Uplink Selector.
 
-```text
-websdr.camras.nl:8901 (432.065 MHz USB)
-       │
-       ▼
-websdr_pull.py ──▶ pacat ──▶ PulseAudio (lunar_sink @ 30% gain)
-                                    │
-                                    ▼
-                           WSJT-X (Q65-B, 60s T/R)
-                                    │
-                                    ▼ (UDP 127.0.0.1:2237)
-                     ┌──────────────┴──────────────┐
-                     ▼                             ▼
-        orbitsville_terminal.py             lunar_decodes.log
-                     │
-       ┌─────────────┴─────────────┐
-       ▼                           ▼
-track_moon.py               lunar_radar.py
-(Luna Ephemeris)            (25m Dish Vector)
+| Command | Node | Panes |
+| --- | --- | --- |
+| `nix run .#eme` | Dwingeloo Earth–Moon–Earth | WSJT-X decodes, lunar ephemeris, RTT display |
+| `nix run .#dsn` | NASA Deep Space Network | Link matrix, round-trip light time, Earth rotation and dish pointing |
+| `nix run .#graves` | GRAVES radar scatter | Audio waterfall, candidate echoes, receiver status |
+| `nix run .#satnogs` | SatNOGS downlinks | Decoded telemetry, orbital pass, raw packet hex |
+| `nix run .#dtn` | Bundle Protocol v7 | ISS pass gate, persistent queue, peer handoff |
+
+After choosing a node or launching one directly, the Terminal Selector offers **1** for your current terminal, **2** for cool-retro-term, and **q** to quit. The deck opens directly in the current terminal when cool-retro-term is unavailable or you're connected over SSH. Append `-- --no-crt` to open in the current terminal or `-- --crt` to request cool-retro-term without the second menu.
+
+From another directory, use `nix run /path/to/orbitsville#dsn` or `nix run github:xD0ri4nx/orbitsville#dsn`. tmux uses its own socket and ends the deck on detach. Use **Ctrl+b**, then an arrow key to switch panes, **Ctrl+b z** to zoom, or **Ctrl+b d** to detach. Press **q** to close the focused pane.
+
+## Dwingeloo EME
+
+The receiver tunes CAMRAS to **432.065 MHz USB**. The Linux runner connects to PipeWire-Pulse or PulseAudio and routes the demodulated audio to a temporary `lunar_sink`. With a graphical session it also starts WSJT-X. For WSJT-X, select `lunar_sink.monitor` as the mono input, configure UDP reporting to **127.0.0.1:2237**, and set **Q65-B, 60 s** for compatible signals. The monitor updates dial frequency and mode from WSJT-X status messages and tracks heartbeat freshness between decodes.
+
+On macOS, play the [CAMRAS 432.065 MHz USB WebSDR](http://websdr.camras.nl:8901/?tune=432065.00usb) into a CoreAudio loopback such as BlackHole and select that loopback as the WSJT-X input. Configure the same UDP address and port. The lunar panes continue to report the Dwingeloo ephemeris whether a decoder is connected or not. CAMRAS sometimes plays recordings when live reception is unavailable. Check the station page for the current feed status. [CAMRAS receiver notes](https://www.camras.nl/en/visitor-info/listen-in/)
+
+## NASA Deep Space Network
+
+The [NASA/JPL DSN Now feed](https://eyes.nasa.gov/apps/dsn-now/) works in the host terminal on Linux and macOS without an audio server. The link matrix refreshes from the XML feed every five seconds and displays the frequency, band, power, and SNR when supplied. DSN Now often omits exact frequencies and SNR, which the matrix leaves blank or shows as `--`. The light-time pane uses reported spacecraft RTLT. The Earth vector uses sidereal rotation and the dish azimuth and elevation from DSN Now.
+
+## GRAVES scatter
+
+The receiver uses the CAMRAS GRAVES band at **143.0485 MHz USB**, placing the radar's **143.050 MHz** carrier at **1,500 Hz** in the audio passband. The NumPy FFT processes the WebSDR audio directly. Echo candidates use duration and frequency drift to estimate whether a signal looks like a meteor transient or a satellite reflection. The estimate can also be affected by other RF sources. [CAMRAS tuning instructions](https://www.camras.nl/en/use/astronomy/meteors/visualize-radio-meteors/)
+
+## SatNOGS
+
+Set `SATNOGS_DB_TOKEN` to a SatNOGS DB API token. The live pass pane uses CelesTrak independently of the telemetry token. Set `ORB_NORAD` to select the spacecraft. The default is **44881** (CAS-6). The raw and decoded panes show recent frames where available. Ground station, observation, and transmitter IDs are shown when included by the API. [SatNOGS DB API schema](https://db.satnogs.org/api/schema/docs/)
+
+SatNOGS and DTN use `ORB_LAT` and `ORB_LON` in decimal degrees, and `ORB_ELEV_M` in metres. They default to Dwingeloo (52.812° N, 6.396° E, 25 m). EME is fixed to the receiver site.
+
+```bash
+ORB_NORAD=44881 ORB_LAT=52.812 ORB_LON=6.396 ORB_ELEV_M=25 nix run .#satnogs
 ```
 
----
+## Bundle Protocol v7
 
-## Project Structure
+Queue a file with a source and destination endpoint ID, then start the deck with your own reachable [dtn7-rs](https://github.com/dtn7/dtn7-rs/blob/master/doc/http-client-api.md) peer. The queue supports single-payload [RFC 9171](https://www.rfc-editor.org/rfc/rfc9171.html) bundles up to 1 MiB, with `dtn://` or `ipn:` endpoint IDs and a default lifetime of 24 hours.
 
-```text
-orbitsville/
-├── flake.nix                        # Reproducible Nix environment & process orchestrator
-├── lunar_decodes.log                # Persistent archive of decoded EME signals (auto-generated)
-└── scripts/
-    ├── websdr_pull.py               # Streams raw PCM audio from CAMRAS WebSDR
-    ├── orbitsville_terminal.py      # Parses WSJT-X UDP Message Type 2 packets & logs decodes
-    ├── track_moon.py                # Calculates live Azimuth, Elevation, Slant Range & Echo Delay
-    └── lunar_radar.py               # Renders ASCII 25m dish vector and lunar transit progress
+```bash
+nix run .#dtn -- enqueue dtn://station/source dtn://peer/inbox message.txt
+ORB_DTN_PEER=http://127.0.0.1:3000 nix run .#dtn
 ```
 
----
+The node attempts one HTTP handoff at a time to the peer's `/push` endpoint when CelesTrak elements put the ISS above the configured horizon. It holds bundles across restarts and retries while the pass is open. An accepted handoff removes that bundle from the local queue. A lost HTTP response can cause a retry of the same bundle ID. The ISS supplies the timing gate. Actual orbital delivery requires a separately provisioned communications link and peer.
 
-## Prerequisites
+## Platforms and files
 
-* **OS:** Windows 10/11 with WSL2 + WSLg enabled, running **NixOS-WSL**.
-* **Nix Configuration:** Experimental `nix-command` and `flakes` features enabled in `/etc/nixos/configuration.nix`:
-  ```nix
-  nix.settings.experimental-features = [ "nix-command" "flakes" ];
-  ```
-
----
-
-## Quick Start
-
-1. **Enter the project directory:**
-   ```bash
-   cd ~/Documents/orbitsville
-   ```
-
-2. **Boot the Orbitsville stack:**
-   ```bash
-   nix run
-   ```
-   This single command automatically:
-   * Initializes PulseAudio and creates the `lunar_sink` (`LunarEME`) virtual audio bus calibrated to **30% gain** (~53 dB input floor in WSJT-X).
-   * Connects `websdr_pull.py` to `websdr.camras.nl:8901` tuned to **432.065 MHz USB**.
-   * Launches **WSJT-X** in the background.
-   * Opens **cool-retro-term** attached to a 3-pane `tmux` dashboard.
-
----
-
-## First-Time WSJT-X Configuration
-
-On initial launch, verify these settings inside WSJT-X (**File → Settings**):
-
-* **Audio Tab:**
-  * **Input:** `lunar_sink.monitor` (`Mono`)
-  * **Output:** `lunar_sink` (`Mono`)
-* **Reporting Tab:**
-  * **UDP Server:** `127.0.0.1`
-  * **UDP Server port number:** `2237`
-  * **Accept UDP requests:** Checked
-* **Main Window:**
-  * **Band / Frequency:** `70cm` (`432.065 000` MHz)
-  * **Mode:** `Q65` | **Submode:** `B` | **T/R:** `60 s`
-
-> **Note:** Close WSJT-X via **File → Exit** at least once after configuring so preferences are saved permanently to `~/.config/WSJT-X.ini`.
-
----
-
-## Telemetry & Logs
-
-* **Project Decode Log:** `~/Documents/orbitsville/lunar_decodes.log` (formatted UTC timestamps, SNR, frequency offset, and decoded callsigns).
-* **WSJT-X Master Log:** `~/.local/share/WSJT-X/ALL.TXT`
-* **Lunar Visibility:** EME reception requires Luna to be above the Dwingeloo horizon (`52.812° N, 6.396° E`, `EL > 0°`). Monitor the top-right **Celestial Target Tracker** pane for `IN BEAM (ABOVE HORIZON)` status.
-
----
-
-## Controls & Troubleshooting
-
-| Task | Command / Shortcut |
-| :--- | :--- |
-| **Switch `tmux` panes** | `Ctrl + b`, then `Arrow Keys` |
-| **Zoom / unzoom active pane** | `Ctrl + b`, then `z` |
-| **Enter debug dev shell** | `nix develop` |
-| **Open visual audio mixer** | `nix develop --command pavucontrol` |
-| **Adjust sink gain manually** | `pactl set-sink-volume lunar_sink 30%` |
-| **Reset broken WSLg display** | Run `wsl --shutdown` in Windows PowerShell |
+- **NixOS bare metal / generic Linux with Nix.** Every node includes cool-retro-term for use in graphical sessions. EME also includes WSJT-X and uses an existing PulseAudio-compatible server, including PipeWire-Pulse, or attempts to start PulseAudio.
+- **NixOS-WSL2.** WSLg can provide graphics and a PulseAudio-compatible server for EME. For a terminal-only deck, run with `--no-crt`.
+- **Apple Silicon macOS with Nix or nix-darwin.** The Terminal Selector is available from a graphical login session. EME uses an external WSJT-X instance and CoreAudio routing. GRAVES, DSN, SatNOGS, and DTN require no audio server.
+- **State.** Decode and receiver logs, cached CelesTrak TLEs, and `bundles.sqlite3` are under `${XDG_STATE_HOME:-$HOME/.local/state}/orbitsville/`.
+- **Cache.** The lunar tracker writes `luna_ephem.json` under `${XDG_CACHE_HOME:-$HOME/.cache}/orbitsville/`. The other dashboards use private run directories under the same cache.
+- **Development.** Run `nix develop` for the Python dependencies and tmux. Run `nix flake check --all-systems` to evaluate the supported flake outputs.

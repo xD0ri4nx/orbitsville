@@ -1,5 +1,5 @@
 {
-  description = "Orbitsville Lunar EME Cyberdeck Terminal Environment";
+  description = "Orbitsville multi-node space telemetry cyberdeck";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -10,84 +10,92 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs { inherit system; };
-
-        pythonEnv = pkgs.python3.withPackages (ps: [
-          ps.requests
-          ps.websockets
-          ps.ephem
+        isLinux = pkgs.stdenv.hostPlatform.isLinux;
+        isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+        linuxAudioPkgs = pkgs.lib.optionals isLinux [ pkgs.pulseaudio pkgs.pavucontrol pkgs.wsjtx ];
+        guiTermPkgs = pkgs.lib.optionals (isLinux || isDarwin) [ pkgs.cool-retro-term ];
+        pythonEnv = pkgs.python3.withPackages (ps: with ps; [
+          requests websockets ephem numpy cbor2
         ]);
+        source = ./.;
+        python = "${pythonEnv}/bin/python3";
+        tmux = "${pkgs.tmux}/bin/tmux";
+        mkDeck = name: directory: paneCommands: runtime:
+          let
+            nodeDir = "${source}/nodes/${directory}";
+            command = scripts: pkgs.lib.escapeShellArg "exec ${python} ${nodeDir}/${scripts}";
+          in pkgs.writeShellScriptBin "orbitsville-${name}" ''
+            export PYTHONPATH="${source}"
+            export PYTHONDONTWRITEBYTECODE=1
+            export ORB_TMUX="${tmux}"
+            export ORB_PYTHON="${python}"
+            export ORB_NODE_DIR="${nodeDir}"
+            export ORB_PLATFORM="${if isDarwin then "Darwin" else "Linux"}"
+            export PATH="${pkgs.lib.makeBinPath ([ pkgs.coreutils ] ++ guiTermPkgs ++ runtime)}:$PATH"
+            source "${source}/shared/launch_deck.sh"
 
-        deckRunner = pkgs.writeShellScriptBin "orbitsville-deck" ''
+            launch_deck ${name} ${pkgs.lib.concatMapStringsSep " " command paneCommands} "$@"
+          '';
+        decks = {
+          eme = mkDeck "eme" "01_dwingeloo_eme"
+            [ "orbitsville_terminal.py" "track_moon.py" "lunar_radar.py" ]
+            linuxAudioPkgs;
+          dsn = mkDeck "dsn" "02_dsn_uplink"
+            [ "dsn_terminal.py" "dsn_lighttime.py" "dsn_earth_vector.py" ] [];
+          graves = mkDeck "graves" "03_graves_scatter"
+            [ "graves_fft.py" "graves_status.py echoes" "graves_status.py receiver" ] [];
+          satnogs = mkDeck "satnogs" "04_satnogs_burst"
+            [ "satnogs_poller.py" "pass_tracker.py" "hex_dump.py" ] [];
+          dtn = mkDeck "dtn" "05_bpv7_custody"
+            [ "bundle_queue.py orbit" "bundle_queue.py queue" "bundle_queue.py peer" ] [];
+        };
+        selector = pkgs.writeShellScriptBin "orbitsville" ''
           set -e
+          if [[ ''${1:-} == --help ]]; then
+            echo 'Usage: nix run [-- --crt | --no-crt]'
+            echo 'Apps: eme dsn graves satnogs dtn'
+            exit
+          fi
+          if [[ ! -t 0 || ! -t 1 ]]; then
+            echo "The Cyberdeck Uplink Selector requires an interactive terminal." >&2
+            exit 2
+          fi
 
-          echo ">> Initializing PulseAudio Virtual Audio Bus..."
-          ${pkgs.pulseaudio}/bin/pulseaudio --start --exit-idle-time=-1 2>/dev/null || true
-          # Create virtual loopback sink
-          MODULE_ID=$(${pkgs.pulseaudio}/bin/pactl load-module module-null-sink \
-            sink_name=lunar_sink \
-            sink_properties=device.description=LunarEME 2>/dev/null || true)
-          ${pkgs.pulseaudio}/bin/pactl set-sink-volume lunar_sink 30% 2>/dev/null || true
-
-          cleanup() {
-            echo ">> Terminating Orbitsville Stack..."
-            ${pkgs.tmux}/bin/tmux kill-session -t orbitsville 2>/dev/null || true
-            if [ -n "$MODULE_ID" ]; then
-              ${pkgs.pulseaudio}/bin/pactl unload-module "$MODULE_ID" 2>/dev/null || true
-            fi
-            kill $(jobs -p) 2>/dev/null || true
-          }
-          trap cleanup EXIT INT TERM
-
-          SCRIPT_DIR="$(pwd)/scripts"
-
-          echo ">> Starting Headless WebSDR Audio Bridge..."
-          ${pythonEnv}/bin/python3 "$SCRIPT_DIR/websdr_pull.py" | \
-            ${pkgs.pulseaudio}/bin/pacat -p -d lunar_sink --format=s16le --rate=8000 --channels=1 &
-
-          echo ">> Launching WSJT-X background decoder..."
-          ${pkgs.wsjtx}/bin/wsjtx &
-
-          echo ">> Spawning CRT Terminal Matrix..."
-          # Start tmux session detached, configure 3-pane layout, then attach via cool-retro-term
-          ${pkgs.tmux}/bin/tmux new-session -d -s orbitsville \
-            "${pythonEnv}/bin/python3 $SCRIPT_DIR/orbitsville_terminal.py"
-          
-          # Split horizontally (creates right column)
-          ${pkgs.tmux}/bin/tmux split-window -h -t orbitsville \
-            "${pythonEnv}/bin/python3 $SCRIPT_DIR/track_moon.py"
-          
-          # Split bottom right pane vertically
-          ${pkgs.tmux}/bin/tmux split-window -v -t orbitsville:0.1 \
-            "${pythonEnv}/bin/python3 $SCRIPT_DIR/lunar_radar.py"
-
-          # Focus the terminal output pane
-          ${pkgs.tmux}/bin/tmux select-pane -t orbitsville:0.0
-
-          # Launch cool-retro-term attached to the configured tmux session
-          ${pkgs.cool-retro-term}/bin/cool-retro-term -e ${pkgs.tmux}/bin/tmux attach-session -t orbitsville
-
-          wait
+          printf '%s\n' \
+            'CYBERDECK UPLINK SELECTOR' \
+            '  1  Dwingeloo Earth–Moon–Earth' \
+            '  2  NASA Deep Space Network' \
+            '  3  GRAVES radar scatter' \
+            '  4  SatNOGS telemetry' \
+            '  5  BPv7 ISS pass gate' \
+            '  q  Quit'
+          while read -r -p '> ' choice; do
+            case "$choice" in
+              1) exec ${decks.eme}/bin/orbitsville-eme "$@" ;;
+              2) exec ${decks.dsn}/bin/orbitsville-dsn "$@" ;;
+              3) exec ${decks.graves}/bin/orbitsville-graves "$@" ;;
+              4) exec ${decks.satnogs}/bin/orbitsville-satnogs "$@" ;;
+              5) exec ${decks.dtn}/bin/orbitsville-dtn "$@" ;;
+              q|Q) exit ;;
+            esac
+          done
         '';
-
       in {
-        # 'nix develop' for manual debugging
-        devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            pythonEnv
-            pulseaudio
-            pavucontrol
-            wsjtx
-            tmux
-            cool-retro-term
-          ];
-        };
-
-        # 'nix run' boots the whole deck
-        apps.default = {
+        packages = decks // { default = selector; };
+        apps = (builtins.mapAttrs (name: package: {
           type = "app";
-          program = "${deckRunner}/bin/orbitsville-deck";
+          program = "${package}/bin/orbitsville-${name}";
+          meta.description = "Orbitsville ${name} telemetry node";
+        }) decks) // {
+          default = {
+            type = "app";
+            program = "${selector}/bin/orbitsville";
+            meta.description = "Orbitsville Cyberdeck Uplink Selector";
+          };
         };
-      }
-    );
+        devShells.default = pkgs.mkShell {
+          packages = [ pythonEnv pkgs.tmux pkgs.curl pkgs.jq ] ++ linuxAudioPkgs ++ guiTermPkgs;
+          PYTHONPATH = "${source}";
+        };
+      });
 }
-
