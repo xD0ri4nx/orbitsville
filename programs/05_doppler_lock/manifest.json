@@ -1,0 +1,22 @@
+{
+  "id": "DOPPLER-LOCK",
+  "slug": "doppler-lock",
+  "mu": 3,
+  "protocol": "435.795 MHz CW",
+  "description": "Track FO-29 and tune the Dwingeloo receiver during passes.",
+  "platforms": [
+    "linux",
+    "darwin"
+  ],
+  "requires_audio": true,
+  "uplinks": [
+    "CAMRAS",
+    "CelesTrak"
+  ],
+  "panes": [
+    [
+      "lock.py"
+    ]
+  ],
+  "class": "CONTROLLER"
+}

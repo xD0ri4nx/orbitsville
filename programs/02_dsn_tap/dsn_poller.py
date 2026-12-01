@@ -1,12 +1,13 @@
 """Poll the NASA/JPL DSN Now XML feed and publish station/link snapshots."""
 
+import fcntl
 import math
 import time
 import xml.etree.ElementTree as ET
 
 import requests
 
-from shared.paths import publish, read_snapshot
+from shared.paths import cache_dir, read_snapshot, write_json
 
 URL = "https://eyes.nasa.gov/dsn/data/dsn.xml"
 SNAPSHOT = "dsn.json"
@@ -64,19 +65,26 @@ def parse_feed(xml):
 
 
 def poll():
+    directory = cache_dir()
     with requests.Session() as session:
         while True:
-            try:
-                response = session.get(URL, params={"r": int(time.time() // 5)}, timeout=10)
-                response.raise_for_status()
-                publish(SNAPSHOT, **parse_feed(response.content))
-            except (requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
-                publish(SNAPSHOT, error=f"DSN FEED UNAVAILABLE  {error}")
-            time.sleep(5)
+            with (directory / "dsn.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                data = read_snapshot(SNAPSHOT, 5, directory)
+                if "updated" not in data:
+                    try:
+                        response = session.get(URL, params={"r": int(time.time())}, timeout=10)
+                        response.raise_for_status()
+                        data = parse_feed(response.content)
+                    except (requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
+                        data = {"error": f"DSN FEED UNAVAILABLE  {error}"}
+                    data["updated"] = time.time()
+                    write_json(directory / SNAPSHOT, data)
+            time.sleep(max(0.1, data["updated"] + 5 - time.time()))
 
 
 def live_feed():
-    data = read_snapshot(SNAPSHOT, 30)
+    data = read_snapshot(SNAPSHOT, 30, cache_dir())
     if "timestamp" in data and abs(time.time() - data["timestamp"]) > 120:
         return {"error": "DSN FEED STALE"}
     return data

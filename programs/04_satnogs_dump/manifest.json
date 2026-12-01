@@ -1,0 +1,28 @@
+{
+  "id": "SATNOGS-DUMP",
+  "slug": "satnogs-dump",
+  "mu": 3,
+  "protocol": "SatNOGS DB",
+  "description": "Ground-station telemetry, raw frames and pass predictions.",
+  "platforms": [
+    "linux",
+    "darwin"
+  ],
+  "requires_audio": false,
+  "uplinks": [
+    "SatNOGS",
+    "CelesTrak"
+  ],
+  "panes": [
+    [
+      "satnogs_poller.py"
+    ],
+    [
+      "pass_tracker.py"
+    ],
+    [
+      "hex_dump.py"
+    ]
+  ],
+  "class": "INTRUSION"
+}

@@ -1,15 +1,23 @@
 """CAMRAS WebSDR audio framing and signed 16-bit PCM output."""
 
 import asyncio
+import fcntl
+import hashlib
+import os
 import re
 import sys
+import time
 from array import array
+from contextlib import aclosing
 from dataclasses import dataclass
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
+import numpy as np
 import requests
 from websockets.exceptions import WebSocketException
 from websockets.asyncio.client import connect
+
+from shared.paths import cache_dir
 
 BASE = "http://websdr.camras.nl:8901"
 STREAM = "ws://websdr.camras.nl:8901/~~stream"
@@ -39,6 +47,8 @@ class AudioDecoder:
 
     def __init__(self):
         self.rate = None
+        self.previous = None
+        self.phase = 0
         self.scale = 0
         self.filter = 0
         self.width = 5
@@ -92,8 +102,28 @@ class AudioDecoder:
             self.integrator = 0 if lossless else self.integrator + (signed(signed(sample, 32) << 4, 32) >> 3)
         return (bit + 7) // 8
 
+    def pcm(self, samples):
+        """Interpolate to RATE, retaining fractional phase across network frames."""
+        if not samples:
+            return b""
+        if self.rate == RATE:
+            return np.asarray(samples, dtype="<i2").tobytes()
+        data = np.asarray(samples, dtype=np.int32)
+        if self.previous is not None:
+            data = np.concatenate(([self.previous], data))
+        last = (len(data) - 1) * RATE
+        positions = np.arange(self.phase, last + 1, self.rate, dtype=np.int64)
+        index, fraction = np.divmod(positions, RATE)
+        left = data[index]
+        right = data[np.minimum(index + 1, len(data) - 1)]
+        output = left + ((right - left) * fraction + RATE // 2) // RATE
+        self.phase = self.phase + len(positions) * self.rate - last
+        self.previous = data[-1]
+        return output.astype("<i2").tobytes()
+
     def decode(self, data):
         samples = array("h")
+        output = bytearray()
         offset = 0
         while offset < len(data):
             tag = data[offset]
@@ -112,9 +142,13 @@ class AudioDecoder:
             value = data[offset + 1:offset + 1 + size]
             offset += size + 1
             if tag == 129:
-                self.rate = int.from_bytes(value, "big")
-                if self.rate != RATE:
-                    raise ValueError(f"WebSDR sample rate {self.rate} Hz, expected {RATE} Hz")
+                rate = int.from_bytes(value, "big")
+                if not 4000 <= rate <= 48000:
+                    raise ValueError(f"Unsupported WebSDR audio rate {rate} Hz")
+                if rate != self.rate:
+                    output.extend(self.pcm(samples))
+                    samples = array("h")
+                    self.rate, self.phase, self.previous = rate, 0, None
             elif tag == 130:
                 self.scale = int.from_bytes(value, "big")
             elif tag == 131:
@@ -124,9 +158,8 @@ class AudioDecoder:
                     raise ValueError("WebSDR audio arrived before sample rate")
                 samples.extend(map(alaw, value) if tag == 128 else [0] * BLOCK)
                 self.reset_predictor()
-        if sys.byteorder != "little":
-            samples.byteswap()
-        return samples.tobytes()
+        output.extend(self.pcm(samples))
+        return bytes(output)
 
 
 @dataclass(frozen=True)
@@ -137,12 +170,12 @@ class Tuning:
     high: float
 
 
-def receiver_settings(tuning):
+def receiver_settings(tuning, base=BASE):
     with requests.Session() as session:
         session.headers["User-Agent"] = "Orbitsville"
-        response = session.get(f"{BASE}/", timeout=10)
+        response = session.get(f"{base}/", timeout=10)
         response.raise_for_status()
-        bands = session.get(f"{BASE}/tmp/bandinfo.js", timeout=10)
+        bands = session.get(f"{base}/tmp/bandinfo.js", timeout=10)
         bands.raise_for_status()
         names = re.findall(r"^\s*name:\s*'([^']+)'", bands.text, re.MULTILINE)
         band = next((index for index, name in enumerate(names)
@@ -155,31 +188,131 @@ def receiver_settings(tuning):
         return {"Cookie": cookie}, params
 
 
-async def audio_chunks(tuning, report):
+def receiver_urls(variable=None, default=BASE):
+    return [endpoint.strip() for endpoint in os.getenv(variable or "", "").split(",")
+            if endpoint.strip()] or [default]
+
+
+def receiver_url(endpoint):
+    url = urlsplit(endpoint if "://" in endpoint else f"http://{endpoint}")
+    if url.scheme not in ("http", "https") or not url.hostname or url.username:
+        raise ValueError(f"Invalid receiver endpoint: {endpoint}")
+    return url
+
+
+def socket_url(endpoint, path):
+    return urlunsplit(("wss" if endpoint.scheme == "https" else "ws",
+                       endpoint.netloc, path, "", ""))
+
+
+async def websdr_stream(endpoint, tuning, report, dial):
+    base = endpoint.geturl().rstrip("/")
+    headers, params = await asyncio.to_thread(receiver_settings, tuning, base)
+    async with connect(socket_url(endpoint, "/~~stream"), origin=base, additional_headers=headers,
+                       open_timeout=10, ping_interval=20, ping_timeout=10) as socket:
+        await socket.send(f"GET /~~param?{params}")
+        decoder = AudioDecoder()
+        report(f"CONNECTED  {tuning.khz:.3f} kHz USB")
+        next_update = 0
+        while True:
+            if dial is not None and time.monotonic() >= next_update:
+                frequency = dial()
+                if frequency is None:
+                    return
+                await socket.send(f"GET /~~param?f={frequency:.4f}")
+                next_update = time.monotonic() + 1
+            frame = await asyncio.wait_for(socket.recv(), timeout=10)
+            if isinstance(frame, bytes):
+                pcm = decoder.decode(frame)
+                if pcm:
+                    yield pcm
+
+
+async def kiwi_stream(endpoint, tuning, report, dial):
+    """Receive uncompressed mono PCM using the KiwiSDR sound stream."""
+    decoder = AudioDecoder()
+    path = f"/{int(time.time() * 1000)}/SND"
+    async with connect(socket_url(endpoint, path), open_timeout=10, ping_interval=20,
+                       ping_timeout=10) as socket:
+        await socket.send("SET auth t=kiwi p=")
+        next_keepalive = 0
+        last_audio = time.monotonic()
+        receiving = False
+        while True:
+            now = time.monotonic()
+            if now - last_audio >= 10:
+                raise TimeoutError("KiwiSDR audio timeout")
+            if now >= next_keepalive:
+                await socket.send("SET keepalive")
+                next_keepalive = now + 5
+            frame = await asyncio.wait_for(socket.recv(), timeout=10)
+            if isinstance(frame, str):
+                frame = frame.encode()
+            if frame.startswith(b"MSG"):
+                for item in frame[3:].decode(errors="replace").split():
+                    key, _, value = item.partition("=")
+                    if (key == "badp" and value != "0") or key in ("too_busy", "down"):
+                        raise ValueError(f"KiwiSDR rejected connection ({key}={value})")
+                    if key == "audio_rate":
+                        await socket.send(f"SET AR OK in={int(value)} out=44100")
+                    if key == "sample_rate":
+                        rate = int(float(value))
+                        if not 4000 <= rate <= 48000:
+                            raise ValueError("Unsupported KiwiSDR sample rate")
+                        decoder.rate = rate
+                        await socket.send("SET ident_user=Orbitsville")
+                        await socket.send("SET compression=0")
+                        await socket.send("SET agc=0 hang=0 thresh=-100 slope=6 decay=1000 manGain=50")
+                        await socket.send(f"SET mod=usb low_cut={round(tuning.low * 1000)} "
+                                          f"high_cut={round(tuning.high * 1000)} freq={tuning.khz:.3f}")
+                continue
+            if frame.startswith(b"SND") and decoder.rate and len(frame) > 10:
+                if frame[3] & 0x10:
+                    continue
+                if not receiving:
+                    report(f"CONNECTED  {tuning.khz:.3f} kHz USB")
+                    receiving = True
+                last_audio = now
+                yield decoder.pcm(np.frombuffer(frame[10:], dtype=">i2").tolist())
+
+
+async def audio_chunks(tuning, report, dial=None, *, endpoints=None, kiwi=False):
+    delay = RETRY_SECONDS
+    endpoints = endpoints or [BASE]
+    stream = kiwi_stream if kiwi else websdr_stream
     while True:
-        try:
-            headers, params = await asyncio.to_thread(receiver_settings, tuning)
-            async with connect(STREAM, origin=BASE, additional_headers=headers,
-                               open_timeout=10, ping_interval=20, ping_timeout=10) as socket:
-                await socket.send(f"GET /~~param?{params}")
-                decoder = AudioDecoder()
-                report(f"CONNECTED  {tuning.khz:.3f} kHz USB")
-                while True:
-                    frame = await asyncio.wait_for(socket.recv(), timeout=10)
-                    if isinstance(frame, bytes):
-                        pcm = decoder.decode(frame)
-                        if pcm:
-                            yield pcm
-        except (WebSocketException, requests.RequestException, OSError, ValueError) as error:
-            report(f"NO CARRIER  {error}  |  retry in {RETRY_SECONDS}s")
-            # Mark stream discontinuities for consumers maintaining FFT state.
+        if dial is not None and dial() is None:
+            report("OCCLUDED / WAITING FOR PASS")
             yield b""
-            await asyncio.sleep(RETRY_SECONDS)
+            await asyncio.sleep(1)
+            continue
+        for address in endpoints:
+            try:
+                endpoint = receiver_url(address)
+                host_key = hashlib.sha256(endpoint.hostname.encode()).hexdigest()
+                with (cache_dir() / f"sdr-{host_key}.lock").open("a") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError as error:
+                        raise ValueError(f"receiver in use: {endpoint.hostname}") from error
+                    async with aclosing(stream(endpoint, tuning, report, dial)) as audio:
+                        async for pcm in audio:
+                            delay = RETRY_SECONDS
+                            yield pcm
+                yield b""
+                break
+            except (WebSocketException, requests.RequestException, OSError, ValueError) as error:
+                report(f"NO CARRIER  {error}")
+                yield b""
+        else:
+            await asyncio.sleep(delay)
+            delay = min(60, delay * 2)
 
 
-def pipe_audio(tuning):
+def pipe_audio(tuning, *, endpoints=None):
     async def stream():
-        async for pcm in audio_chunks(tuning, lambda status: print(status, file=sys.stderr)):
+        async for pcm in audio_chunks(tuning, lambda status: print(status, file=sys.stderr),
+                                      endpoints=endpoints):
             sys.stdout.buffer.write(pcm)
             sys.stdout.buffer.flush()
 

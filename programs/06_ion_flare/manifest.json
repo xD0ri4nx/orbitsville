@@ -1,0 +1,22 @@
+{
+  "id": "ION-FLARE",
+  "slug": "ion-flare",
+  "mu": 2,
+  "protocol": "23.4 kHz DHO38",
+  "description": "Monitor VLF carrier amplitude alongside GOES solar flux.",
+  "platforms": [
+    "linux",
+    "darwin"
+  ],
+  "requires_audio": true,
+  "uplinks": [
+    "CAMRAS",
+    "SWPC"
+  ],
+  "panes": [
+    [
+      "ion.py"
+    ]
+  ],
+  "class": "SENSOR"
+}

@@ -1,0 +1,29 @@
+{
+  "id": "GRAVES-PING",
+  "slug": "graves-ping",
+  "mu": 3,
+  "protocol": "143.050 MHz GRAVES",
+  "description": "Radar scatter waterfall and candidate echo tracks.",
+  "platforms": [
+    "linux",
+    "darwin"
+  ],
+  "requires_audio": true,
+  "uplinks": [
+    "CAMRAS"
+  ],
+  "panes": [
+    [
+      "graves_fft.py"
+    ],
+    [
+      "graves_status.py",
+      "echoes"
+    ],
+    [
+      "graves_status.py",
+      "receiver"
+    ]
+  ],
+  "class": "RADAR / FFT"
+}

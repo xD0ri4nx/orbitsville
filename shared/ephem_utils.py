@@ -8,9 +8,9 @@ import threading
 import time
 
 import ephem
-import requests
 
-from shared.paths import state_dir, write_json
+from shared.celestrak import catalog, satellite as gp_satellite
+from shared.paths import state_dir
 
 DWINGELOO = (52.812, 6.396, 25)
 LIGHT_KM_SEC = 299792.458
@@ -18,11 +18,13 @@ ISS = 25544
 
 
 def observer(coordinates=None):
+    if coordinates is None and os.getenv("ORBITSVILLE_QTH"):
+        coordinates = tuple(map(float, os.environ["ORBITSVILLE_QTH"].split(",")))
     if coordinates is None:
         coordinates = (
-            float(os.environ.get("ORB_LAT", DWINGELOO[0])),
-            float(os.environ.get("ORB_LON", DWINGELOO[1])),
-            float(os.environ.get("ORB_ELEV_M", DWINGELOO[2])),
+            float(os.getenv("ORBITSVILLE_QTH_LAT") or os.getenv("ORB_LAT", DWINGELOO[0])),
+            float(os.getenv("ORBITSVILLE_QTH_LON") or os.getenv("ORB_LON", DWINGELOO[1])),
+            float(os.getenv("ORBITSVILLE_QTH_ELEV") or os.getenv("ORB_ELEV_M", DWINGELOO[2])),
         )
     lat, lon, elevation = coordinates
     if not (-90 <= lat <= 90 and -180 <= lon <= 180 and math.isfinite(elevation)):
@@ -54,26 +56,19 @@ def load_tle(norad):
     path = state_dir() / f"tle-{norad}.json"
     try:
         cached, fetched = _read_tle(path, norad)
-        if 0 <= time.time() - fetched < 6 * 3600:
+        if 0 <= time.time() - fetched < 7200:
             return cached
     except (OSError, KeyError, ValueError, TypeError, IndexError):
         cached = None
 
     try:
-        response = requests.get("https://celestrak.org/NORAD/elements/gp.php",
-                                params={"CATNR": norad, "FORMAT": "TLE"}, timeout=10)
-        response.raise_for_status()
-        lines = response.text.strip().splitlines()
-        if len(lines) != 3 or int(lines[1][2:7]) != norad:
-            raise ValueError("No matching CelesTrak TLE")
-        satellite = ephem.readtle(*lines)
-        if abs(ephem.now() - satellite._epoch) > 7:
-            raise ValueError("CelesTrak TLE is too old for pass tracking")
-        write_json(path, {"lines": lines, "fetched": time.time()})
-        return satellite
-    except (requests.RequestException, OSError, ValueError) as error:
+        for row in catalog(norad=norad):
+            if int(row["NORAD_CAT_ID"]) == norad:
+                return gp_satellite(row)
+        raise ValueError("No matching CelesTrak GP elements")
+    except (OSError, ValueError, KeyError, TypeError) as error:
         if cached is None:
-            raise ValueError(f"TLE unavailable for NORAD {norad}: {error}") from error
+            raise ValueError(f"Orbit unavailable for NORAD {norad}: {error}") from error
         return cached
 
 
@@ -113,13 +108,13 @@ def next_event(station, satellite, above_horizon):
 
 
 class PassTracker:
-    def __init__(self, norad):
+    def __init__(self, norad, coordinates=None, *, satellite=None):
         self.norad = norad
-        self.station = observer()
-        self.satellite = None
+        self.station = observer(coordinates)
+        self.satellite = satellite
         self.error = "WAITING FOR CELESTRAK TLE"
         self.worker = None
-        self.refresh_at = 0
+        self.refresh_at = 0 if satellite is None else math.inf
         self.prediction_at = 0
         self.above_horizon = None
         self.event_at = None
@@ -142,12 +137,17 @@ class PassTracker:
             return {"error": self.error if satellite is None else "TLE EPOCH STALE"}
 
         self.station.date = ephem.now()
-        satellite.compute(self.station)
+        try:
+            satellite.compute(self.station)
+        except (ValueError, RuntimeError) as error:
+            return {"error": f"ORBIT UNAVAILABLE / {error}"}
         az, el = math.degrees(satellite.az), math.degrees(satellite.alt)
+        position = dict(lat=math.degrees(satellite.sublat), lon=math.degrees(satellite.sublong),
+                        altitude_km=satellite.elevation / 1000, velocity=satellite.range_velocity)
         above_horizon = el > 0
         if clock >= self.prediction_at or above_horizon != self.above_horizon:
             self.event_at = next_event(self.station, satellite, above_horizon)
             self.prediction_at = clock + 30
             self.above_horizon = above_horizon
         return dict(name=satellite.name, norad=self.norad, az=az, el=el,
-                    event="LOS" if above_horizon else "AOS", event_at=self.event_at)
+                    event="LOS" if above_horizon else "AOS", event_at=self.event_at, **position)

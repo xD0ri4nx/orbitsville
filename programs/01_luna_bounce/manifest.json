@@ -1,0 +1,31 @@
+{
+  "id": "LUNA-BOUNCE",
+  "slug": "luna-bounce",
+  "mu": 4,
+  "protocol": "432.065 MHz USB / Q65-B",
+  "description": "Lunar ephemeris, receiver spectrum and Q65 decodes.",
+  "platforms": [
+    "linux",
+    "darwin"
+  ],
+  "requires_audio": true,
+  "uplinks": [
+    "CAMRAS",
+    "WSJT-X"
+  ],
+  "panes": [
+    [
+      "orbitsville_terminal.py"
+    ],
+    [
+      "track_moon.py"
+    ],
+    [
+      "lunar_radar.py"
+    ],
+    [
+      "waterfall.py"
+    ]
+  ],
+  "class": "DECRYPTION / RF"
+}

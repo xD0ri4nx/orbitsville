@@ -1,0 +1,21 @@
+{
+  "id": "CONJUNCTION",
+  "slug": "conjunction",
+  "mu": 4,
+  "protocol": "CelesTrak GP",
+  "description": "Station and debris orbits above the observer horizon.",
+  "platforms": [
+    "linux",
+    "darwin"
+  ],
+  "requires_audio": false,
+  "uplinks": [
+    "CelesTrak"
+  ],
+  "panes": [
+    [
+      "orbits.py"
+    ]
+  ],
+  "class": "AVOIDANCE"
+}

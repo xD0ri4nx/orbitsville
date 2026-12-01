@@ -1,0 +1,30 @@
+{
+  "id": "BPV7-RELAY",
+  "slug": "bpv7-relay",
+  "mu": 3,
+  "protocol": "RFC 9171",
+  "description": "Persistent bundle queue with ISS-gated peer handoff.",
+  "platforms": [
+    "linux",
+    "darwin"
+  ],
+  "requires_audio": false,
+  "uplinks": [
+    "CelesTrak"
+  ],
+  "panes": [
+    [
+      "bundle_queue.py",
+      "orbit"
+    ],
+    [
+      "bundle_queue.py",
+      "queue"
+    ],
+    [
+      "bundle_queue.py",
+      "peer"
+    ]
+  ],
+  "class": "DAEMON"
+}

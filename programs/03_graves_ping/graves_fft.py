@@ -3,6 +3,7 @@
 import asyncio
 import collections
 import statistics
+from shared.canvas import DENSITY
 import threading
 import time
 
@@ -10,11 +11,11 @@ import numpy as np
 
 from graves_pull import CARRIER_HZ, TUNING
 from shared.hud import panel
-from shared.paths import publish, read_snapshot
-from shared.websdr import RATE, audio_chunks
+from shared.paths import publish, read_snapshot, state_dir
+from shared.websdr import RATE, audio_chunks, receiver_urls
 
 FFT_SIZE = 2048
-SYMBOLS = " .:-=+*#%@"
+SYMBOLS = DENSITY
 SNAPSHOT = "graves.json"
 LOW_HZ, HIGH_HZ = 300, 2700
 
@@ -50,14 +51,16 @@ class Scatter:
             duration = len(self.track) * FFT_SIZE / RATE
             shift = statistics.median(self.track)
             span = max(self.track) - min(self.track)
-            if duration <= 2:
+            if duration <= 2 and span < 30:
                 kind = "meteor-like transient"
-            elif duration >= 3 and span >= 30:
+            elif duration >= 3 and abs(self.track[-1] - self.track[0]) >= max(30, 0.7 * span):
                 kind = "satellite-like drift"
             else:
                 kind = "unclassified echo"
             self.events.appendleft(f"{time.strftime('%H:%M:%S', time.gmtime())} "
                                    f"{shift:+.0f} Hz  {duration:.1f}s  {kind}")
+            with (state_dir()/"graves_echoes.log").open("a") as log:
+                log.write(self.events[0]+"\n")
         self.track.clear()
 
     def process(self, block):
@@ -87,7 +90,7 @@ class Scatter:
 
     async def run(self):
         pending = bytearray()
-        async for chunk in audio_chunks(TUNING, self.report):
+        async for chunk in audio_chunks(TUNING, self.report, endpoints=receiver_urls("ORBITSVILLE_GRAVES_SDRS")):
             if not chunk:
                 pending.clear()
                 continue

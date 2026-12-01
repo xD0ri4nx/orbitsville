@@ -1,0 +1,27 @@
+{
+  "id": "DSN-TAP",
+  "slug": "dsn-tap",
+  "mu": 2,
+  "protocol": "NASA/JPL DSN Now",
+  "description": "Deep-space dish activity and spacecraft light times.",
+  "platforms": [
+    "linux",
+    "darwin"
+  ],
+  "requires_audio": false,
+  "uplinks": [
+    "DSN"
+  ],
+  "panes": [
+    [
+      "dsn_terminal.py"
+    ],
+    [
+      "dsn_lighttime.py"
+    ],
+    [
+      "dsn_earth_vector.py"
+    ]
+  ],
+  "class": "DETECTION"
+}

@@ -2,13 +2,18 @@
 
 import curses
 import datetime
+import os
+import shutil
 import socket
 import struct
 import time
 from collections import deque
 
 from shared.hud import header, init, quitting, safe_addstr
-from shared.paths import state_dir
+from shared.paths import state_dir, read_snapshot
+from shared.bus import emit
+from grid import grid_bearing
+from shared.hud import panel
 
 ADDRESS = ("127.0.0.1", 2237)
 MAGIC = b"\xad\xbc\xcb\xda"
@@ -83,6 +88,9 @@ def monitor(screen, sock, log_path):
                     if is_new and message:
                         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
                         line = f"[{now}] [{mode}] {snr:+d} dB | {delta_f} Hz | {message}"
+                        line += grid_bearing(message)
+                        if mode in (":", "Q65"):
+                            emit("echo",source=client)
                         decodes.append(line)
                         with log_path.open("a", encoding="utf-8") as log:
                             log.write(line + "\n")
@@ -113,7 +121,17 @@ def monitor(screen, sock, log_path):
         screen.refresh()
 
 
+def headless_lines():
+    if not shutil.which("jt9"):
+        return ["jt9 unavailable / install WSJT-X and add jt9 to PATH"]
+    data = read_snapshot("jt9.json", 150)
+    return [data.get("status", "Waiting for a complete UTC minute"), *data.get("decodes", [])]
+
+
 def main():
+    if os.getenv("ORBITSVILLE_JT9") == "1":
+        panel("// Q65-B / HEADLESS JT9", headless_lines)
+        return
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(ADDRESS)
         sock.settimeout(0.25)

@@ -1,5 +1,5 @@
 {
-  description = "Orbitsville multi-node space telemetry cyberdeck";
+  description = "Orbitsville orbital telemetry cyberdeck";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -10,91 +10,54 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs { inherit system; };
-        isLinux = pkgs.stdenv.hostPlatform.isLinux;
-        isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
-        linuxAudioPkgs = pkgs.lib.optionals isLinux [ pkgs.pulseaudio pkgs.pavucontrol pkgs.wsjtx ];
-        guiTermPkgs = pkgs.lib.optionals (isLinux || isDarwin) [ pkgs.cool-retro-term ];
-        pythonEnv = pkgs.python3.withPackages (ps: with ps; [
-          requests websockets ephem numpy cbor2
-        ]);
+        inherit (pkgs) lib;
+        linux = pkgs.stdenv.hostPlatform.isLinux;
+        gui = lib.optionals linux [ pkgs.cool-retro-term ];
+        audio = lib.optionals linux [ pkgs.pulseaudio pkgs.pavucontrol pkgs.wsjtx ];
+        pythonEnv = pkgs.python3.withPackages (ps: with ps; [ requests websockets ephem numpy cbor2 ]);
         source = ./.;
         python = "${pythonEnv}/bin/python3";
-        tmux = "${pkgs.tmux}/bin/tmux";
-        mkDeck = name: directory: paneCommands: runtime:
+        programDirs = lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./programs);
+        mkDeck = dir: _:
           let
-            nodeDir = "${source}/nodes/${directory}";
-            command = scripts: pkgs.lib.escapeShellArg "exec ${python} ${nodeDir}/${scripts}";
-          in pkgs.writeShellScriptBin "orbitsville-${name}" ''
-            export PYTHONPATH="${source}"
-            export PYTHONDONTWRITEBYTECODE=1
-            export ORB_TMUX="${tmux}"
-            export ORB_PYTHON="${python}"
-            export ORB_NODE_DIR="${nodeDir}"
-            export ORB_PLATFORM="${if isDarwin then "Darwin" else "Linux"}"
-            export PATH="${pkgs.lib.makeBinPath ([ pkgs.coreutils ] ++ guiTermPkgs ++ runtime)}:$PATH"
+            m = builtins.fromJSON (builtins.readFile (./programs + "/${dir}/manifest.json"));
+            programDir = "${source}/programs/${dir}";
+            command = pane: lib.escapeShellArg ("exec " + lib.escapeShellArgs
+              ([ python ("${programDir}/" + builtins.head pane) ] ++ builtins.tail pane));
+            runtime = [ pkgs.coreutils ] ++ gui ++ lib.optionals (m.slug == "luna-bounce") audio;
+          in lib.nameValuePair m.slug (pkgs.writeShellScriptBin "orbitsville-${m.slug}" ''
+            export PYTHONPATH="${source}" PYTHONDONTWRITEBYTECODE=1
+            export ORB_TMUX="${pkgs.tmux}/bin/tmux" ORB_PYTHON="${python}"
+            export ORB_NODE_DIR="${programDir}" ORB_PLATFORM="${if linux then "Linux" else "Darwin"}"
+            export PATH="${lib.makeBinPath runtime}:$PATH"
             source "${source}/shared/launch_deck.sh"
-
-            launch_deck ${name} ${pkgs.lib.concatMapStringsSep " " command paneCommands} "$@"
-          '';
-        decks = {
-          eme = mkDeck "eme" "01_dwingeloo_eme"
-            [ "orbitsville_terminal.py" "track_moon.py" "lunar_radar.py" ]
-            linuxAudioPkgs;
-          dsn = mkDeck "dsn" "02_dsn_uplink"
-            [ "dsn_terminal.py" "dsn_lighttime.py" "dsn_earth_vector.py" ] [];
-          graves = mkDeck "graves" "03_graves_scatter"
-            [ "graves_fft.py" "graves_status.py echoes" "graves_status.py receiver" ] [];
-          satnogs = mkDeck "satnogs" "04_satnogs_burst"
-            [ "satnogs_poller.py" "pass_tracker.py" "hex_dump.py" ] [];
-          dtn = mkDeck "dtn" "05_bpv7_custody"
-            [ "bundle_queue.py orbit" "bundle_queue.py queue" "bundle_queue.py peer" ] [];
-        };
+            panes=(${lib.concatMapStringsSep " " command m.panes})
+            launch_deck ${m.slug} "$@"
+          '');
+        decks = lib.mapAttrs' mkDeck programDirs;
+        aliases = { eme = "luna-bounce"; dsn = "dsn-tap"; graves = "graves-ping";
+          satnogs = "satnogs-dump"; dtn = "bpv7-relay"; };
         selector = pkgs.writeShellScriptBin "orbitsville" ''
-          set -e
-          if [[ ''${1:-} == --help ]]; then
-            echo 'Usage: nix run [-- --crt | --no-crt]'
-            echo 'Apps: eme dsn graves satnogs dtn'
-            exit
-          fi
-          if [[ ! -t 0 || ! -t 1 ]]; then
-            echo "The Cyberdeck Uplink Selector requires an interactive terminal." >&2
-            exit 2
-          fi
-
-          printf '%s\n' \
-            'CYBERDECK UPLINK SELECTOR' \
-            '  1  Dwingeloo Earth–Moon–Earth' \
-            '  2  NASA Deep Space Network' \
-            '  3  GRAVES radar scatter' \
-            '  4  SatNOGS telemetry' \
-            '  5  BPv7 ISS pass gate' \
-            '  q  Quit'
-          while read -r -p '> ' choice; do
-            case "$choice" in
-              1) exec ${decks.eme}/bin/orbitsville-eme "$@" ;;
-              2) exec ${decks.dsn}/bin/orbitsville-dsn "$@" ;;
-              3) exec ${decks.graves}/bin/orbitsville-graves "$@" ;;
-              4) exec ${decks.satnogs}/bin/orbitsville-satnogs "$@" ;;
-              5) exec ${decks.dtn}/bin/orbitsville-dtn "$@" ;;
-              q|Q) exit ;;
-            esac
-          done
+          export PYTHONPATH="${source}" PYTHONDONTWRITEBYTECODE=1
+          export PATH="${lib.makeBinPath (builtins.attrValues decks ++ lib.optionals linux [ pkgs.pulseaudio ])}:$PATH"
+          exec ${python} -m shared.deck_shell "$@"
         '';
-      in {
-        packages = decks // { default = selector; };
-        apps = (builtins.mapAttrs (name: package: {
+        apps = lib.mapAttrs (name: package: {
           type = "app";
           program = "${package}/bin/orbitsville-${name}";
-          meta.description = "Orbitsville ${name} telemetry node";
-        }) decks) // {
-          default = {
-            type = "app";
-            program = "${selector}/bin/orbitsville";
-            meta.description = "Orbitsville Cyberdeck Uplink Selector";
-          };
+          meta.description = "Orbitsville ${name} program";
+        }) decks;
+      in {
+        packages = decks // lib.mapAttrs (alias: name:
+          pkgs.writeShellScriptBin "orbitsville-${alias}" ''
+            exec ${apps.${name}.program} "$@"
+          '') aliases // { default = selector; };
+        apps = apps // lib.mapAttrs (_: name: apps.${name}) aliases // {
+          default = { type = "app"; program = "${selector}/bin/orbitsville";
+            meta.description = "Orbitsville program loader"; };
         };
         devShells.default = pkgs.mkShell {
-          packages = [ pythonEnv pkgs.tmux pkgs.curl pkgs.jq ] ++ linuxAudioPkgs ++ guiTermPkgs;
+          packages = [ pythonEnv pkgs.tmux pkgs.curl pkgs.jq ] ++ audio ++ gui;
           PYTHONPATH = "${source}";
         };
       });

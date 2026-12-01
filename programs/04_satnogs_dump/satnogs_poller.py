@@ -1,13 +1,15 @@
 """Fetch received telemetry and decoded fields from SatNOGS DB."""
 
 import datetime as dt
+import fcntl
 import os
 import time
+from email.utils import parsedate_to_datetime
 
 import requests
 
 from shared.hud import panel
-from shared.paths import publish, read_snapshot
+from shared.paths import cache_dir, publish, read_snapshot
 
 URL = "https://db.satnogs.org/api/telemetry/"
 SNAPSHOT = "satnogs.json"
@@ -19,7 +21,20 @@ def fetch(session, norad, *, decoded=False):
     params = {"satellite": norad, "start": start.isoformat(), "format": "json"}
     if decoded:
         params["is_decoded"] = "true"
-    response = session.get(URL, params=params, timeout=10)
+    with (cache_dir() / "satnogs-rate.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.seek(0)
+        time.sleep(max(0, float(lock.read() or 0) - time.time()))
+        delay = 12
+        try:
+            response = session.get(URL, params=params, timeout=10)
+            if response.status_code == 429:
+                delay = retry_after(response.headers.get("Retry-After"))
+        finally:
+            lock.seek(0)
+            lock.truncate()
+            lock.write(str(time.time() + delay))
+            lock.flush()
     response.raise_for_status()
     payload = response.json()
     frames = payload["results"] if isinstance(payload, dict) else payload
@@ -28,12 +43,26 @@ def fetch(session, norad, *, decoded=False):
     return frames[:50]
 
 
+def retry_after(value):
+    if not value:
+        return 60
+    try:
+        seconds = int(value)
+    except ValueError:
+        try:
+            seconds = parsedate_to_datetime(value).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            return 60
+    return max(12, seconds)
+
+
 def poll(token):
-    norad = int(os.environ.get("ORB_NORAD", DEFAULT_NORAD))
+    fallback = int(os.environ.get("ORB_NORAD", DEFAULT_NORAD))
     with requests.Session() as session:
         session.headers["Authorization"] = f"Token {token}"
         while True:
             try:
+                norad = read_snapshot("satnogs-target.json", 10).get("norad", fallback)
                 frames = fetch(session, norad)
                 decoded = fetch(session, norad, decoded=True)
                 publish(SNAPSHOT, norad=norad, frames=frames, decoded=decoded)
@@ -58,9 +87,9 @@ def lines():
 if __name__ == "__main__":
     import threading
 
-    token = os.environ.get("SATNOGS_DB_TOKEN")
+    token = (os.getenv("SATNOGS_DB_API_TOKEN") or os.getenv("SATNOGS_DB_TOKEN", "")).strip()
     if token:
         threading.Thread(target=poll, args=(token,), daemon=True).start()
     else:
-        publish(SNAPSHOT, error="Set SATNOGS_DB_TOKEN to access the SatNOGS DB telemetry API.")
+        publish(SNAPSHOT, error="[AUTH REQUIRED: SET SATNOGS_DB_API_TOKEN IN .env]")
     panel("// SATNOGS / DECODED TELEMETRY", lines)
