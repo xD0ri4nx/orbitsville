@@ -3,8 +3,7 @@
 import sys
 import time
 
-from graves_fft import SNAPSHOT
-from graves_pull import TUNING
+from graves_fft import SNAPSHOT, TUNING
 from shared.hud import panel
 from shared.paths import read_snapshot
 

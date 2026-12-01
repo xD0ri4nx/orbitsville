@@ -49,14 +49,3 @@ class BrailleCanvas:
 
     def circle(self, x, y, radius):
         self.arc(x, y, radius, 0, math.tau)
-
-    def polygon(self, points):
-        for y in range(self.height):
-            crossings = []
-            for (x1,y1),(x2,y2) in zip(points, points[1:]+points[:1]):
-                if min(y1,y2) <= y < max(y1,y2):
-                    crossings.append(x1+(y-y1)*(x2-x1)/(y2-y1))
-            crossings.sort()
-            for left,right in zip(crossings[::2], crossings[1::2]):
-                for x in range(math.ceil(left), math.floor(right)+1):
-                    self.dot(x,y)

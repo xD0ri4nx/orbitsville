@@ -2,6 +2,20 @@
 
 Orbitsville is a Nix-powered terminal deck for live radio reception, orbital tracking, and delay-tolerant networking. The program loader reads eight manifests and opens each program in a private tmux session. The top bar shows the latest available GOES soft X-ray class, planetary Kp and estimated clock offset.
 
+## Repository layout
+
+```text
+flake.nix       Nix apps, packages, and development shell
+flake.lock      Pinned Nix inputs
+programs/       Eight numbered program directories with Python panes and manifest.json
+shared/         Program loader, tmux launcher, terminal rendering, and feed utilities
+tests/          WebSDR audio decoder regression test
+agents/         Contributor guidance and historical project plans
+.env.example    Optional environment configuration
+```
+
+`shared/deck_shell.py` reads the manifests in directory order to build the loader menu. The flake exposes each manifest's slug as a direct app and passes its pane commands to `shared/launch_deck.sh`.
+
 ## Launch
 
 Enable the Nix `nix-command` and `flakes` experimental features. Run `nix run` from the checkout or `nix run github:xD0ri4nx/orbitsville` for the published revision. Enter a number or program slug at the loader prompt.
@@ -19,9 +33,9 @@ Enable the Nix `nix-command` and `flakes` experimental features. Run `nix run` f
 
 The shorter app names `eme`, `dsn`, `graves`, `satnogs` and `dtn` still work. Set `ORBITSVILLE_NO_CRT=1` for direct terminal use. Set `ORBITSVILLE_THEME` to `phosphor-green` (default), `amber-crt`, `arasaka-red` or `ice-blue`.
 
-Pass `--skip-post` to skip the loader's startup checks. To use the environment template, copy `.env.example` to `.env`, edit it, and load it with `set -a; source .env; set +a` before starting the deck. Already-running decks keep the environment they started with.
+Run `nix run . -- --skip-post` to skip the loader's startup checks. To use the environment template, copy `.env.example` to `.env`, edit it, and load it with `set -a; source .env; set +a` before starting the deck. Already-running decks keep the environment they started with.
 
-After choosing a node or launching one directly, the Terminal Selector offers **1** for your current terminal, **2** for cool-retro-term, and **q** to quit. The deck opens directly in the current terminal when cool-retro-term is unavailable or you're connected over SSH. Append `-- --no-crt` to open in the current terminal or `-- --crt` to request cool-retro-term without the second menu.
+On Linux with a graphical session and cool-retro-term enabled, the Terminal Selector offers **1** for your current terminal, **2** for cool-retro-term, and **q** to quit. Headless, SSH, and macOS sessions open in the current terminal. Append `-- --no-crt` to open in the current terminal or `-- --crt` to request cool-retro-term and fall back to the current terminal if needed.
 
 From another directory, use `nix run /path/to/orbitsville#dsn` or `nix run github:xD0ri4nx/orbitsville#dsn`. tmux uses its own socket and ends the deck on detach. Use **Ctrl+b**, then an arrow key to switch panes, **Ctrl+b z** to zoom, or **Ctrl+b d** to detach. Use the arrow or Page Up and Page Down keys to scroll a telemetry panel. Press **q** to close the focused pane.
 
@@ -72,11 +86,19 @@ ORB_DTN_PEER=http://127.0.0.1:3000 nix run .#dtn
 
 The node attempts one HTTP handoff at a time to the peer's `/push` endpoint when CelesTrak elements put the ISS above the configured horizon. It holds bundles across restarts and retries while the pass is open. An accepted handoff removes that bundle from the local queue. A lost HTTP response can cause a retry of the same bundle ID. The ISS supplies the timing gate. Actual orbital delivery requires a separately provisioned communications link and peer.
 
-## Platforms and files
+## Platforms and runtime files
 
-- **NixOS bare metal / generic Linux with Nix.** Every node includes cool-retro-term for use in graphical sessions. EME also includes WSJT-X and uses an existing PulseAudio-compatible server, including PipeWire-Pulse, or attempts to start PulseAudio.
+- **NixOS bare metal / generic Linux with Nix.** Every program includes cool-retro-term for use in graphical sessions. EME also includes WSJT-X and uses an existing PulseAudio-compatible server, including PipeWire-Pulse, or attempts to start PulseAudio.
 - **NixOS-WSL2.** WSLg can provide graphics and a PulseAudio-compatible server for EME. For a terminal-only deck, run with `--no-crt`.
 - **Apple Silicon macOS with Nix or nix-darwin.** Programs attach directly to tmux in the host terminal. EME uses an external WSJT-X instance and CoreAudio routing. GRAVES, DSN, SatNOGS, and DTN require no audio server.
-- **Cache.** CelesTrak CSV GP catalogs are shared across decks and held for at least two hours. DSN and space weather snapshots, lunar ephemerides, and private deck run directories use the same XDG cache.
+- **Cache.** CelesTrak GP catalogs are reused for two hours between fetches. Catalogs, DSN and space weather snapshots, lunar ephemerides, and private deck run directories live under `${XDG_CACHE_HOME:-$HOME/.cache}/orbitsville/`.
 - **State.** Decode and receiver logs and `bundles.sqlite3` are under `${XDG_STATE_HOME:-$HOME/.local/state}/orbitsville/`.
-- **Development.** Run `nix develop` for the Python dependencies and tmux. Run `nix flake check --all-systems` to evaluate the supported flake outputs.
+
+## Development
+
+From the checkout, run the WebSDR regression test and evaluate the flake outputs.
+
+```bash
+nix develop --command python -B -m unittest discover
+nix flake check --all-systems
+```

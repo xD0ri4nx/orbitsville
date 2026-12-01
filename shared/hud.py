@@ -15,10 +15,6 @@ def safe_addstr(screen, y, x, value, attr=0):
             pass
 
 
-def safe_addch(screen, y, x, char):
-    safe_addstr(screen, y, x, char)
-
-
 def header(screen, title):
     safe_addstr(screen, 0, 1, title, curses.A_BOLD)
     safe_addstr(screen, 1, 1, "=" * min(len(title), screen.getmaxyx()[1]))

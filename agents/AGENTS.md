@@ -6,7 +6,7 @@ This document defines the rules, architecture, and cross-platform constraints fo
 
 ## 1. Project Philosophy (Hard Rules)
 
-1. **Real-World Space Tech Only:** Every module in `nodes/` must interface with real, live space infrastructure, public radio astronomy receivers, orbital ephemerides, or actual space-grade protocols (e.g., EME moonbounce, NASA DSN, GRAVES radar scatter, SatNOGS, RFC 9171 DTN).
+1. **Real-World Space Tech Only:** Every module in `programs/` must interface with real, live space infrastructure, public radio astronomy receivers, orbital ephemerides, or actual space-grade protocols (e.g., EME moonbounce, NASA DSN, GRAVES radar scatter, SatNOGS, RFC 9171 DTN).
 2. **Zero Fake Telemetry:** Never generate mocked/random sci-fi numbers, fake callsigns, or simulated decodes. If a satellite is below the horizon or a signal is absent, the terminal must honestly report `OCCLUDED` or `NO CARRIER`.
 3. **Cyberpunk 2020 Aesthetic:** Present real data through a dense, monochrome/amber/phosphor-green `tmux` + `curses` cyberdeck interface inspired by *Cyberpunk 2020: Deep Space*.
 
@@ -16,19 +16,21 @@ This document defines the rules, architecture, and cross-platform constraints fo
 
 ```text
 orbitsville/
-├── flake.nix                  # Cross-platform Nix flake (exposes .#default, .#eme, .#dsn, etc.)
-├── Agents.md                  # This file
-├── ImplementationPlan.md      # Migration & feature roadmap
-├── shared/
-│   ├── __init__.py
-│   ├── hud.py                 # Reusable curses widgets (borders, progress bars, safe_addstr)
-│   └── ephem_utils.py         # Shared observer config, TLE caching, RTT light-time math
-└── nodes/
-    ├── 01_dwingeloo_eme/      # 70cm Earth-Moon-Earth Q65 moonbounce stack
-    ├── 02_dsn_uplink/         # NASA/JPL Deep Space Network live XML sniffer
-    ├── 03_graves_scatter/     # 143.050 MHz GRAVES space-radar FFT scatter detector
-    ├── 04_satnogs_burst/      # SatNOGS CubeSat telemetry & TLE pass tracker
-    └── 05_bpv7_custody/       # RFC 9171 Delay-Tolerant Networking node gated by ISS passes
+├── flake.nix
+├── flake.lock
+├── README.md
+├── agents/                   # Contributor guidance and historical plans
+├── programs/
+│   ├── 01_luna_bounce/
+│   ├── 02_dsn_tap/
+│   ├── 03_graves_ping/
+│   ├── 04_satnogs_dump/
+│   ├── 05_doppler_lock/
+│   ├── 06_ion_flare/
+│   ├── 07_conjunction/
+│   └── 08_bpv7_relay/
+├── shared/                   # Loader, launcher, and shared runtime modules
+└── tests/                    # Python regression tests
 ```
 
 ---
@@ -37,7 +39,7 @@ orbitsville/
 
 Orbitsville must run cleanly on **NixOS-WSL2**, **NixOS bare metal (X11/Wayland, PipeWire/PulseAudio)**, **nix-darwin (macOS)**, and **generic Linux with Nix**.
 
-* **No `$(pwd)` Paths:** Never reference `$(pwd)/scripts` inside `flake.nix` runners. Always reference repository assets via Nix store paths (e.g., `${./nodes/01_dwingeloo_eme}`) so `nix run github:xD0ri4nx/orbitsville` works from any working directory.
+* **No `$(pwd)` Paths:** Never reference `$(pwd)/scripts` inside `flake.nix` runners. Always reference repository assets via Nix store paths (e.g., `${./programs/01_luna_bounce}`) so `nix run github:xD0ri4nx/orbitsville` works from any working directory.
 * **OS-Conditional Dependencies:** Use `pkgs.lib.optionals pkgs.stdenv.isLinux [...]` and `pkgs.lib.optionals pkgs.stdenv.isDarwin [...]` in `flake.nix`.
   * **Linux-only packages:** `pulseaudio`, `pavucontrol`, `cool-retro-term` (if broken/unbuilt on Darwin).
   * **Cross-platform packages:** `python3`, `tmux`, `curl`, `jq`.
@@ -45,7 +47,7 @@ Orbitsville must run cleanly on **NixOS-WSL2**, **NixOS bare metal (X11/Wayland,
 * **Audio Bus Abstraction (RF Nodes):**
   * **Linux (PipeWire or PulseAudio):** Both expose `pactl` and `pacat`. Check `pactl info` before attempting to start a standalone `pulseaudio` daemon—do **not** kill or conflict with an active PipeWire-Pulse daemon on bare-metal NixOS.
   * **macOS (nix-darwin):** PulseAudio virtual sinks do not route into CoreAudio apps. Audio-dependent nodes must detect `Darwin`, skip `pactl`, and either stream directly to a Python DSP pipeline (preferred for pure-Python nodes like GRAVES) or print clear CoreAudio/BlackHole routing instructions for external decoders like WSJT-X.
-* **State & Logs:** Never write logs into the read-only Nix store. Write persistent logs and TLE caches to `${XDG_STATE_HOME:-$HOME/.local/state}/orbitsville/` (creating the directory on startup).
+* **State & Logs:** Never write logs into the read-only Nix store. Write persistent logs and queue state to `${XDG_STATE_HOME:-$HOME/.local/state}/orbitsville/`. Write shared feed caches to `${XDG_CACHE_HOME:-$HOME/.cache}/orbitsville/`.
 
 ---
 

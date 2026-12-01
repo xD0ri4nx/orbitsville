@@ -5,7 +5,6 @@ import fcntl
 import hashlib
 import os
 import re
-import sys
 import time
 from array import array
 from contextlib import aclosing
@@ -307,18 +306,3 @@ async def audio_chunks(tuning, report, dial=None, *, endpoints=None, kiwi=False)
         else:
             await asyncio.sleep(delay)
             delay = min(60, delay * 2)
-
-
-def pipe_audio(tuning, *, endpoints=None):
-    async def stream():
-        async for pcm in audio_chunks(tuning, lambda status: print(status, file=sys.stderr),
-                                      endpoints=endpoints):
-            sys.stdout.buffer.write(pcm)
-            sys.stdout.buffer.flush()
-
-    try:
-        asyncio.run(stream())
-    except KeyboardInterrupt:
-        pass
-    except BrokenPipeError:
-        sys.stdout = None

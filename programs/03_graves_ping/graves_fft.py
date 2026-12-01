@@ -3,21 +3,23 @@
 import asyncio
 import collections
 import statistics
-from shared.canvas import DENSITY
 import threading
 import time
 
 import numpy as np
 
-from graves_pull import CARRIER_HZ, TUNING
+from shared.canvas import DENSITY
 from shared.hud import panel
 from shared.paths import publish, read_snapshot, state_dir
-from shared.websdr import RATE, audio_chunks, receiver_urls
+from shared.websdr import RATE, Tuning, audio_chunks, receiver_urls
 
 FFT_SIZE = 2048
 SYMBOLS = DENSITY
 SNAPSHOT = "graves.json"
 LOW_HZ, HIGH_HZ = 300, 2700
+# Place the 143.050 MHz carrier at +1.5 kHz in the USB passband.
+TUNING = Tuning("graves", 143048.5, LOW_HZ / 1000, HIGH_HZ / 1000)
+CARRIER_HZ = 1500
 
 
 class Scatter:
